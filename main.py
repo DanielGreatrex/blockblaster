@@ -110,6 +110,61 @@ def generate_level_up_wav(wav_path="level_up.wav", sample_rate=44100):
         wav_file.writeframes(stereo.tobytes())
 
 
+def should_award_extra_life(score):
+    return score > 0 and score % 1000 == 0
+
+
+class ExplosionParticle:
+    def __init__(self, x, y, color):
+        self.x = x
+        self.y = y
+        self.vx = random.uniform(-160, 160)
+        self.vy = random.uniform(-200, 40)
+        self.life = 0.45
+        self.max_life = 0.45
+        self.size = random.randint(2, 4)
+        self.color = color
+
+    def update(self, dt):
+        self.life -= dt
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        self.vy += 240 * dt
+
+    def draw(self, surface):
+        if self.life <= 0:
+            return
+        alpha = int(max(0, 255 * (self.life / self.max_life)))
+        spark = pygame.Surface((self.size * 2, self.size * 2), pygame.SRCALPHA)
+        pygame.draw.circle(spark, (*self.color, alpha), (self.size, self.size), self.size)
+        surface.blit(spark, (int(self.x) - self.size, int(self.y) - self.size))
+
+
+def draw_background(surface, width, height, time):
+    for y in range(height):
+        ratio = y / max(1, height - 1)
+        r = int(12 + ratio * 28)
+        g = int(18 + ratio * 46)
+        b = int(38 + ratio * 92)
+        pygame.draw.line(surface, (r, g, b), (0, y), (width, y))
+
+    for x in range(0, width, 80):
+        pygame.draw.line(surface, (28, 40, 70), (x, 0), (x, height), 1)
+    for y in range(0, height, 80):
+        pygame.draw.line(surface, (24, 34, 64), (0, y), (width, y), 1)
+
+    if not hasattr(draw_background, "highlights"):
+        draw_background.highlights = [(random.randint(0, width), random.randint(0, height), random.randint(1, 3)) for _ in range(45)]
+
+    for highlight_x, highlight_y, size in draw_background.highlights:
+        shimmer = 0.5 + 0.5 * math.sin(time * 1.2 + highlight_x * 0.008 + highlight_y * 0.008)
+        alpha = int(70 + 40 * shimmer)
+        glow = pygame.Surface((size * 4, size * 4), pygame.SRCALPHA)
+        pygame.draw.line(glow, (255, 255, 255, alpha), (size, 0), (size, size * 4), 1)
+        pygame.draw.line(glow, (180, 220, 255, alpha), (0, size), (size * 4, size), 1)
+        surface.blit(glow, (highlight_x - size * 2, highlight_y - size * 2))
+
+
 class Paddle:
     def __init__(self, x, y, width, height, speed):
         self.rect = pygame.Rect(x, y, width, height)
@@ -119,6 +174,7 @@ class Paddle:
         self.shrink_flash_timer = 0.0
         self.shrink_flash_visible = True
         self.shrink_timer = 0.0
+        self.gun_mode = False
 
     def update(self, keys, dt, screen_width):
         if keys[pygame.K_LEFT]:
@@ -139,9 +195,24 @@ class Paddle:
 
     def draw(self, surface):
         if self.shrink_flash_timer <= 0 or self.shrink_flash_visible:
-            pygame.draw.rect(surface, self.color, self.rect)
-        elif self.shrink_timer > 0:
-            pygame.draw.rect(surface, (255, 50, 50), self.rect)
+            color = self.color
+        else:
+            color = (255, 50, 50)
+
+        glow = pygame.Surface((self.rect.width + 10, self.rect.height + 10), pygame.SRCALPHA)
+        pygame.draw.rect(glow, (255, 255, 255, 20), (0, 0, self.rect.width + 10, self.rect.height + 10), border_radius=8)
+        surface.blit(glow, (self.rect.x - 5, self.rect.y - 5))
+
+        pygame.draw.rect(surface, (40, 60, 100), self.rect, border_radius=6)
+        pygame.draw.rect(surface, color, (self.rect.x + 2, self.rect.y + 2, self.rect.width - 4, self.rect.height - 4), border_radius=5)
+        pygame.draw.line(surface, (255, 255, 255), (self.rect.x + 4, self.rect.y + 4), (self.rect.right - 4, self.rect.y + 4), 2)
+        pygame.draw.line(surface, (90, 120, 180), (self.rect.x + 4, self.rect.bottom - 3), (self.rect.right - 4, self.rect.bottom - 3), 1)
+
+        if self.gun_mode:
+            barrel_x = self.rect.centerx - 3
+            barrel_y = self.rect.y - 10
+            pygame.draw.rect(surface, (220, 220, 220), (barrel_x, barrel_y, 6, 10), border_radius=3)
+            pygame.draw.rect(surface, (80, 80, 90), (barrel_x, barrel_y - 2, 6, 3), border_radius=2)
 
 
 class Ball:
@@ -160,6 +231,12 @@ class Ball:
         self.y = y
         self.vx = random.choice([-1, 1]) * self.speed * 0.7
         self.vy = -self.speed
+
+    def reset_to_paddle(self, paddle):
+        self.x = paddle.rect.centerx
+        self.y = paddle.rect.y - self.radius - 2
+        self.vx = 0
+        self.vy = 0
 
     def update(self, dt, paddle, bricks, screen_width, screen_height, speed_multiplier=1.0):
         self.x += self.vx * dt * speed_multiplier
@@ -182,7 +259,9 @@ class Ball:
             self.y = paddle_rect.y - self.radius
             self.last_collision = "paddle"
             return "paddle"
-        for brick in [item for item in bricks if item.alive]:
+
+        brick_collection = bricks.bricks if hasattr(bricks, "bricks") else bricks
+        for brick in [item for item in brick_collection if item.alive]:
             brick_rect = brick.rect
             if ball_rect.colliderect(brick_rect):
                 overlap_left = abs(ball_rect.right - brick_rect.left)
@@ -195,6 +274,8 @@ class Ball:
                 else:
                     self.vy *= -1
                 brick.hit()
+                if not brick.alive and hasattr(bricks, "spawn_explosion"):
+                    bricks.spawn_explosion(brick.rect.centerx, brick.rect.centery, brick.color)
                 self.last_collision = "brick"
                 return ("brick", brick.rect.centerx, brick.rect.bottom)
         return None
@@ -256,6 +337,7 @@ class Level:
     def __init__(self, level_num, screen_width=800, screen_height=600):
         self.level_num = level_num
         self.bricks = []
+        self.explosions = []
         rows = 4
         cols = 10
         brick_width = 70
@@ -281,6 +363,20 @@ class Level:
     def remaining(self):
         return sum(1 for b in self.bricks if b.alive)
 
+    def spawn_explosion(self, x, y, color):
+        for _ in range(10):
+            self.explosions.append(ExplosionParticle(x, y, color))
+
+    def update_explosions(self, dt):
+        for particle in self.explosions[:]:
+            particle.update(dt)
+            if particle.life <= 0:
+                self.explosions.remove(particle)
+
+    def draw_explosions(self, surface):
+        for particle in self.explosions:
+            particle.draw(surface)
+
     def clear(self):
         return all(not b.alive for b in self.bricks)
 
@@ -292,6 +388,7 @@ def main():
     pygame.display.set_caption("Breakout")
     clock = pygame.time.Clock()
     sounds = SoundEffects()
+    elapsed_time = 0.0
     generate_start_song_wav()
     generate_level_up_wav()
     level_up_music = pygame.mixer.Sound("level_up.wav")
@@ -332,10 +429,12 @@ def main():
     game_over = False
     started = False
     life_lost_state = False
+    paused = False
     reset_game_state()
     running = True
     while running:
         dt = clock.tick(60) / 1000.0
+        elapsed_time += dt
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
@@ -344,6 +443,8 @@ def main():
                     started = True
                 elif event.key == pygame.K_ESCAPE:
                     running = False
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_p:
+                paused = not paused
             elif game_over and event.type == pygame.KEYDOWN:
                 if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                     reset_game_state()
@@ -352,15 +453,19 @@ def main():
                     running = False
             elif life_lost_state and event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE:
                 life_lost_state = False
-                ball.reset(screen_width // 2, screen_height - 60)
+                ball.reset_to_paddle(paddle)
+                ball.vx = random.choice([-1, 1]) * ball.speed * 0.7
+                ball.vy = -ball.speed
             elif level_up_state and event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE:
                 level_up_state = False
                 level_up_music.stop()
-                ball.vx, ball.vy = ball.vx / 0.7, ball.vy / 0.7
+                ball.reset_to_paddle(paddle)
+                ball.vx = random.choice([-1, 1]) * ball.speed * 0.7
+                ball.vy = -ball.speed
                 level_start_slow_timer = 2.0
         keys = pygame.key.get_pressed()
         if not started:
-            screen.fill((15, 15, 25))
+            draw_background(screen, screen_width, screen_height, elapsed_time)
             title = big_font.render("Breakout", True, (255, 215, 0))
             subtitle = font.render("Press ENTER or SPACE to start", True, (240, 240, 240))
             hint = font.render("ESC to quit", True, (180, 180, 180))
@@ -369,8 +474,20 @@ def main():
             screen.blit(hint, (screen_width // 2 - hint.get_width() // 2, screen_height // 2 + 50))
             pygame.display.flip()
             continue
+        if paused:
+            draw_background(screen, screen_width, screen_height, elapsed_time)
+            overlay = pygame.Surface((screen_width, screen_height), pygame.SRCALPHA)
+            overlay.fill((0, 0, 0, 140))
+            screen.blit(overlay, (0, 0))
+            title = big_font.render("Paused", True, (255, 215, 0))
+            sub = font.render("Press P to resume", True, (240, 240, 240))
+            screen.blit(title, (screen_width // 2 - title.get_width() // 2, screen_height // 2 - 20))
+            screen.blit(sub, (screen_width // 2 - sub.get_width() // 2, screen_height // 2 + 20))
+            pygame.display.flip()
+            continue
+
         if game_over:
-            screen.fill((15, 15, 25))
+            draw_background(screen, screen_width, screen_height, elapsed_time)
             overlay = pygame.Surface((screen_width, screen_height), pygame.SRCALPHA)
             overlay.fill((0, 0, 0, 140))
             screen.blit(overlay, (0, 0))
@@ -383,7 +500,7 @@ def main():
             pygame.display.flip()
             continue
         if life_lost_state:
-            screen.fill((15, 15, 25))
+            draw_background(screen, screen_width, screen_height, elapsed_time)
             overlay = pygame.Surface((screen_width, screen_height), pygame.SRCALPHA)
             overlay.fill((0, 0, 0, 140))
             screen.blit(overlay, (0, 0))
@@ -397,6 +514,7 @@ def main():
             continue
         gun_cooldown = max(0, gun_cooldown - dt)
         gun_bonus_timer = max(0, gun_bonus_timer - dt)
+        paddle.gun_mode = gun_bonus_timer > 0
         if gun_bonus_timer > 0 and gun_cooldown <= 0 and keys[pygame.K_SPACE]:
             if len(gun_bullets) < 3:
                 gun_bullets.append([paddle.rect.centerx, paddle.rect.y])
@@ -407,6 +525,8 @@ def main():
             for brick in level.bricks:
                 if brick.alive and brick.rect.collidepoint(bullet[0], bullet[1]):
                     brick.hit()
+                    if not brick.alive:
+                        level.spawn_explosion(brick.rect.centerx, brick.rect.centery, brick.color)
                     gun_bullets.remove(bullet)
                     score += 50
                     sounds.play("explode")
@@ -441,7 +561,7 @@ def main():
         if level_start_slow_timer > 0:
             level_start_slow_timer -= dt
             speed_multiplier = min(speed_multiplier, 0.7)
-        result = ball.update(dt, paddle, level.bricks, screen_width, screen_height, speed_multiplier)
+        result = ball.update(dt, paddle, level, screen_width, screen_height, speed_multiplier)
         if result:
             if result == "paddle":
                 sounds.play("paddle")
@@ -467,19 +587,20 @@ def main():
                 ball.vx = 0
                 ball.vy = 0
             else:
-                ball.vx = 0
-                ball.vy = 0
+                ball.reset_to_paddle(paddle)
                 life_lost_state = True
         if level.clear():
             level_up_state = True
-            ball.vx, ball.vy = ball.vx * 0.7, ball.vy * 0.7
+            ball.reset_to_paddle(paddle)
             level_up_music.play()
             level = Level(level.level_num + 1, screen_width, screen_height)
-        screen.fill((15, 15, 25))
+        draw_background(screen, screen_width, screen_height, elapsed_time)
+        level.update_explosions(dt)
         paddle.draw(screen)
         ball.draw(screen)
         for brick in level.bricks:
             brick.draw(screen)
+        level.draw_explosions(screen)
         for bonus in bonuses:
             bonus.draw(screen)
         for bullet in gun_bullets:
