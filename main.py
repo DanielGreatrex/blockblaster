@@ -592,6 +592,8 @@ def main():
         if level.clear():
             level_up_state = True
             ball.reset_to_paddle(paddle)
+            ball.speed *= 1.05
+            paddle.rect.width = max(40, int(paddle.rect.width * 0.98))
             level_up_music.play()
             level = Level(level.level_num + 1, screen_width, screen_height)
         draw_background(screen, screen_width, screen_height, elapsed_time)
