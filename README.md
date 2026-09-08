@@ -76,7 +76,9 @@ Suggestions, bug reports and pull requests are always welcome.
 
 ## 📄 License
 
-This project is open source and free.
+Copyright (c) 2026 Daniel Greatrex
+
+All rights reserved.
 
 ---
 
